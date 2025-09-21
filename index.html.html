@@ -1,0 +1,517 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8" />
+<title>わり算の筆算（たてる→かける→ひく→おろす）</title>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<style>
+  :root{--q:#f29900;}
+  body{
+    font-family:"Yu Gothic Medium","Noto Sans JP",ui-monospace,Consolas,monospace;
+    background:#f7f7f9; margin:0; padding:10px 14px; color:#222;
+  }
+  .app{max-width:980px;margin:0 auto;background:#fff;border-radius:16px;
+       box-shadow:0 8px 24px rgba(0,0,0,.06);padding:12px}
+  h1{margin:0 0 6px;font-size:22px}
+
+  .toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:6px}
+  .pair{display:flex;align-items:center;gap:10px}
+  .square{
+    width:96px; height:44px; border-radius:10px;
+    border:1px solid #d9d9e3; background:#fafafd;
+    font:22px/1.1 ui-monospace,Consolas,monospace; text-align:center;
+  }
+  .op{font:24px/1.1 ui-monospace,Consolas,monospace; color:#222}
+
+  button{border:0;border-radius:10px;padding:8px 12px;cursor:pointer;background:#222;color:#fff;
+         font-weight:700;font-size:14px}
+  button.ghost{background:#eee;color:#222}
+
+  .status{font-size:12px;color:#444;min-height:1.2em}
+  .status.error{font-size:20px;font-weight:800;color:#d92c2c}
+
+  .box{border:1px solid #e5e5ef;border-radius:12px;padding:12px;background:#fff}
+
+  .stage{font-weight:700;margin:6px 0 10px; display:flex; align-items:center; gap:12px}
+  .stage .label{margin-right:2px; font-size:20px}
+  .flow{display:inline-flex; align-items:center; gap:10px; flex-wrap:wrap}
+  .badge{
+    padding:8px 16px; border-radius:999px; background:#eaf6ee;
+    font-weight:900; font-size:18px; color:#1f6a33;
+  }
+  .badge.done{background:#eaf6ee; color:#1f6a33}
+  .badge.active{background:var(--q); color:#fff}
+  .arrow{opacity:.45; font-weight:800; font-size:18px}
+  .doneMark{color:#1f6a33; font-weight:900; font-size:18px}
+
+  .boardWrap{min-height:380px; position:relative;}
+
+  .cellInput{
+    position:absolute; box-sizing:border-box; z-index:3;
+    background:#fff; border:2px solid var(--q); outline:none;
+    font:36px/1 ui-monospace,Consolas,monospace; text-align:center;
+    caret-color:#111;
+  }
+
+  /* 右の「除数×0～9」 2段×5列 */
+  .sideGrid{
+    position:absolute; z-index:3; background:#fff; border:1px solid #e8e8ee;
+    border-radius:10px; padding:10px; box-shadow:0 2px 6px rgba(0,0,0,.04);
+    display:grid; grid-template-columns:repeat(5, 96px); gap:8px;   /* ← 5列に変更 */
+  }
+  .mini{
+    border:1px solid #eee; border-radius:8px; padding:8px; background:#fafafa;
+    cursor:pointer; transition:transform .05s ease, box-shadow .05s ease, background .05s ease, border-color .05s ease;
+  }
+  .mini:hover{transform:translateY(-1px)}
+  .mini.hi{
+    border:2px solid var(--q);
+    box-shadow:0 0 0 3px #ffd18a55 inset;
+    background:#fff7e6;
+    transform:translateY(-1px);
+  }
+  .miniRow{font:18px/1 ui-monospace,Consolas,monospace; text-align:right}
+  .miniBar{height:2px; background:#333; margin:6px 0}
+  .miniTitle{grid-column:1/-1; font-weight:800; color:#2b5a3a; margin-bottom:2px}
+</style>
+</head>
+<body>
+<div class="app">
+  <h1>わり算の筆算（たてる→かける→ひく→おろす）</h1>
+
+  <div class="toolbar">
+    <div class="pair">
+      <input id="inA" class="square" type="text" inputmode="numeric" autocomplete="off" />
+      <span class="op">÷</span>
+      <input id="inB" class="square" type="text" inputmode="numeric" autocomplete="off" />
+    </div>
+    <button id="btnStart">この式で開始</button>
+    <button id="btnRandom" class="ghost">ランダム問題</button>
+    <button id="btnAnswer" class="ghost">答えを表示</button>
+    <span class="status" id="status"></span>
+  </div>
+
+  <div class="box">
+    <div class="stage">
+      <span class="label">ステップ：</span>
+      <div id="flow" class="flow"></div>
+      <span id="doneChip" class="doneMark"></span>
+    </div>
+    <div id="board" class="boardWrap"></div>
+  </div>
+</div>
+
+<script>
+/* ====== 状態 ====== */
+let dividendStr="", divisor=0, digits=[], pos=-1;
+let current=0, qDigits=[], stage="tateru";
+let lastProd=0, lastSub=0, tateruPos=-1;
+let steps=[];               // {posEnd, prod, sub, afterDown, posAfter}
+let qStartCol=0;
+let tateruInputEl=null;     // 立てる入力枠（カードクリック確定用）
+
+// 「たてる」入場から5秒後にハイライト
+let showMulHi=false;
+let mulHiTmr=null;
+
+const el=id=>document.getElementById(id);
+const ri=(a,b)=>Math.floor(Math.random()*(b-a+1))+a;
+
+const LAYOUT = {
+  font:36, qFont:34,
+  cellW:44, rowH:50,
+  padL:120, padT:64,
+  bracketW:1.6, barW:2.2,
+  bulge:10, margin:6,
+  bracketHScale:1.12,
+  qRowBaselineRatio:0.64
+};
+
+function scheduleTateruHighlight(){
+  if(mulHiTmr) clearTimeout(mulHiTmr);
+  showMulHi = false;
+  if(stage === "tateru"){
+    mulHiTmr = setTimeout(()=>{ showMulHi = true; refreshUI(); }, 5000);
+  }
+}
+
+/* ====== 問題セット ====== */
+function setProblem(dividendNum, divisorNum){
+  if(!Number.isInteger(dividendNum) || dividendNum<0){ flash("被除数は0以上の整数","error"); return; }
+  if(!Number.isInteger(divisorNum)  || divisorNum<=0){ flash("除数は1以上の整数","error"); return; }
+
+  dividendStr = String(dividendNum);
+  divisor     = divisorNum;
+  digits = [...dividendStr].map(n=>+n);
+
+  pos=-1; current=0; qDigits=[]; stage="tateru";
+  lastProd=0; lastSub=0; tateruPos=-1; steps=[];
+  pullUntilGE();
+  qStartCol = pos;
+  scheduleTateruHighlight();
+  refreshUI("式をセットしました。");
+}
+function startRandom(){
+  const len = ri(2,4);
+  const dvsr = ri(2,9);
+  const min = 10**(len-1), max = 10**len-1;
+  const dvnd = ri(min,max);
+  setProblem(dvnd, dvsr);
+}
+function pullUntilGE(){
+  while(current < divisor && pos+1 < digits.length){
+    ++pos; current = current*10 + digits[pos];
+  }
+}
+
+/* ====== ステップバー ====== */
+function renderStepBar(){
+  const f = el("flow");
+  const doneChip = el("doneChip");
+  const items = ["たてる","かける","ひく","おろす"];
+
+  let activeIdx = -1;
+  if(stage==="tateru") activeIdx = 0;
+  else if(stage==="kakeru") activeIdx = 1;
+  else if(stage==="hiku")   activeIdx = 2;
+  else if(stage==="orosu")  activeIdx = 3;
+
+  const doneIdx =
+    stage==="tateru" ? -1 :
+    stage==="kakeru" ? 0 :
+    stage==="hiku"   ? 1 :
+    stage==="orosu"  ? 2 :
+    stage==="done"   ? 3 : -1;
+
+  f.innerHTML = "";
+  items.forEach((label, i)=>{
+    const span = document.createElement("span");
+    span.className = "badge";
+    if(i<=doneIdx) span.classList.add("done");
+    if(i===activeIdx) { span.classList.remove("done"); span.classList.add("active"); }
+    span.textContent = label;
+    f.appendChild(span);
+    if(i!==items.length-1){
+      const arrow = document.createElement("span");
+      arrow.className = "arrow";
+      arrow.textContent = "→";
+      f.appendChild(arrow);
+    }
+  });
+  doneChip.textContent = (stage==="done") ? "（完成）" : "";
+}
+
+/* ====== 盤面描画 ====== */
+function drawBoard(){
+  tateruInputEl = null;
+
+  const {font,qFont,cellW,rowH,padL,padT,bracketW,barW,bulge,margin,bracketHScale,qRowBaselineRatio} = LAYOUT;
+  const n = digits.length;
+
+  const wrap = el("board");
+  wrap.innerHTML="";
+
+  let dynRows = steps.length * 2 + ((stage==="tateru"||stage==="kakeru"||stage==="hiku"||stage==="orosu")?2:0);
+
+  const SIDE_W = 530; // ← 5列に拡げたぶん領域を広く
+  const W = padL + cellW*n + 220 + SIDE_W;
+  const H = padT + rowH*(2 + dynRows + 4);
+
+  const NS = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(NS,"svg");
+  svg.setAttribute("width", W); svg.setAttribute("height", H);
+  wrap.appendChild(svg);
+
+  const overlay = document.createElement("div");
+  overlay.style.position="absolute"; overlay.style.left="0"; overlay.style.top="0";
+  overlay.style.width=W+"px"; overlay.style.height=H+"px"; overlay.style.zIndex="2";
+  wrap.appendChild(overlay);
+
+  const add=(tag,attrs={},parent=svg)=>{const g=document.createElementNS(NS,tag); for(const k in attrs) g.setAttribute(k,attrs[k]); parent.appendChild(g); return g;};
+  const text=(s,x,y,opts={})=>{
+    const t=add("text",{x,y,"font-family":"ui-monospace,Consolas,monospace","font-size":opts.size||font,"text-anchor":opts.anchor||"middle","fill":opts.fill||"#000"});
+    t.textContent=s; return t;
+  };
+
+  const topY = padT - 14;
+  const gridTop = topY - rowH;
+  const gridRows = 1 + 1 + dynRows + 3;
+  const gridRight = padL + cellW*n;
+
+  // グリッド
+  for(let r=0;r<=gridRows;r++){
+    const y = gridTop + r*rowH;
+    add("line",{x1:padL-0.5,y1:y,x2:gridRight+0.5,y2:y,stroke:"#e8e8ee","stroke-width":"1"});
+  }
+  for(let c=0;c<=n;c++){
+    const x = padL + c*cellW;
+    add("line",{x1:x,y1:gridTop,x2:x,y2:gridTop+gridRows*rowH,stroke:"#e8e8ee","stroke-width":"1"});
+  }
+
+  // 括弧＋横棒
+  const curveHeight = Math.round(font*bracketHScale);
+  const curveX = padL - bulge - margin;
+  const d = `M ${curveX} ${topY}
+             C ${curveX+bulge} ${topY+curveHeight*0.25},
+               ${curveX+bulge} ${topY+curveHeight*0.75},
+               ${curveX} ${topY+curveHeight}`;
+  add("path",{d,stroke:"#222","stroke-width":bracketW,fill:"none","stroke-linecap":"round","stroke-linejoin":"round"});
+  add("line",{x1:curveX,y1:topY,x2:gridRight+12,y2:topY,stroke:"#222","stroke-width":bracketW,"stroke-linecap":"round"});
+
+  // 除数・被除数
+  text(String(divisor), curveX-18, padT+14, {anchor:"end",size:font});
+  for(let i=0;i<n;i++){
+    const x = padL + cellW*i + cellW/2;
+    text(String(digits[i]), x, padT+14, {size:font});
+  }
+
+  // 商（確定した桁のみ）
+  if(qDigits.length){
+    const baseY = gridTop + rowH*qRowBaselineRatio;
+    for(let i=0;i<qDigits.length;i++){
+      const col = qStartCol + i;
+      const x = padL + cellW*col + cellW/2;
+      text(qDigits[i], x, baseY, {size:LAYOUT.qFont, fill:"#f29900"});
+    }
+  }
+
+  // ---- 確定済みステップ ----
+  const prodRowIndex = i => 2 + i*2;
+  const subRowIndex  = i => 2 + i*2 + 1;
+
+  for(let i=0;i<steps.length;i++){
+    const s = steps[i];
+    const yProdBaseline = gridTop + prodRowIndex(i)*rowH + 32;
+
+    const ps = String(s.prod);
+    const prodStartCol = s.posEnd - (ps.length-1);
+    for(let k=0;k<ps.length;k++){
+      const x = padL + cellW*(prodStartCol+k) + cellW/2;
+      text(ps[k], x, yProdBaseline, {});
+    }
+    const yBar = gridTop + (prodRowIndex(i)+1)*rowH;
+    add("line",{x1:padL + cellW*prodStartCol, y1:yBar,
+                x2:padL + cellW*(s.posEnd+1), y2:yBar,
+                stroke:"#222","stroke-width":LAYOUT.barW,"stroke-linecap":"butt"});
+    const ySubBaseline = gridTop + subRowIndex(i)*rowH + 32;
+    const ss = String(s.sub);
+    const subStart = s.posEnd - (ss.length-1);
+    for(let k=0;k<ss.length;k++){
+      const x = padL + cellW*(subStart+k) + cellW/2;
+      text(ss[k], x, ySubBaseline, {});
+    }
+    if(s.afterDown!=null){
+      const ds = String(s.afterDown);
+      const start = s.posAfter - (ds.length-1);
+      for(let k=0;k<ds.length;k++){
+        const x = padL + cellW*(start+k) + cellW/2;
+        text(ds[k], x, ySubBaseline, {});
+      }
+    }
+  }
+
+  // 現サイクルの積（かける/ひく）
+  if((stage==="kakeru" || stage==="hiku") && tateruPos>=0){
+    const i = steps.length;
+    const yProdBaseline = gridTop + (2+i*2)*rowH + 32;
+    const ps = String(lastProd);
+    const prodStartCol = tateruPos - (ps.length-1);
+    for(let k=0;k<ps.length;k++){
+      const x = padL + cellW*(prodStartCol+k) + cellW/2;
+      text(ps[k], x, yProdBaseline, {});
+    }
+    const yBar = gridTop + (2+i*2+1)*rowH;
+    add("line",{
+      x1: padL + cellW*prodStartCol,
+      y1: yBar,
+      x2: padL + cellW*(tateruPos+1),
+      y2: yBar,
+      stroke:"#222","stroke-width":LAYOUT.barW,"stroke-linecap":"butt"
+    });
+  }
+
+  /* ===== 右：除数×0～9（2段×5枚） ===== */
+  const sideLeft = gridRight + 24;
+  const side = document.createElement("div");
+  side.className = "sideGrid";
+  side.style.left = sideLeft + "px";
+  side.style.top  = (gridTop + rowH*0.2) + "px";
+
+  const title = document.createElement("div");
+  title.className = "miniTitle";
+  title.textContent = `かけ算（${divisor}×0～9）`;
+  side.appendChild(title);
+
+  // ハイライト対象（たてる中は5秒後に点灯、0も対象）
+  let hiK = null;
+  if(stage==="tateru"){
+    if(showMulHi){
+      const qCand = Math.floor(current/divisor); // 0～9
+      if(qCand>=0 && qCand<=9) hiK = qCand;
+    }
+  }else if(stage==="kakeru" || stage==="hiku" || stage==="orosu"){
+    const lastQ = Number(qDigits[qDigits.length-1]||0);
+    if(lastQ>=0 && lastQ<=9) hiK = lastQ;
+  }
+
+  for(let k=0;k<=9;k++){   // ← 0から9まで
+    const card = document.createElement("div");
+    card.className = "mini";
+    if(k===hiK) card.classList.add("hi");
+    card.innerHTML = `
+      <div class="miniRow">${divisor}</div>
+      <div class="miniRow">× ${k}</div>
+      <div class="miniBar"></div>
+      <div class="miniRow">${divisor*k}</div>
+    `;
+    // 立てる中はカードクリックでその数を入力→立てる確定（0もOK）
+    card.addEventListener("click", ()=>{
+      if(stage!=="tateru" || !tateruInputEl) return;
+      tateruInputEl.value = String(k);
+      commit("tateru", String(k));
+    });
+    side.appendChild(card);
+  }
+  overlay.appendChild(side);
+
+  // 入力マス
+  if(stage==="tateru"){
+    tateruInputEl = placeInput(overlay, gridTop, 0, pos, 1, val=>commit("tateru", val));
+  }else if(stage==="hiku"){
+    const want = current - lastProd;
+    const len = Math.max(1, String(want).length);
+    const startCol = tateruPos - (len-1);
+    const rowIdx = 2 + steps.length*2 + 1;
+    placeInput(overlay, gridTop, rowIdx, startCol, len, val=>commit("hiku", val));
+  }else if(stage==="orosu"){
+    const i = steps.length - 1;
+    const rowIdx = 2 + i*2 + 1;
+    const startCol = Math.min(digits.length-1, pos+1);
+    placeInput(overlay, gridTop, rowIdx, startCol, 1, val=>commit("orosu", val));
+  }
+
+  function placeInput(overlay, gridTop, rowIdx, startCol, cellsWide, onEnter){
+    const inp = document.createElement("input");
+    inp.type="text"; inp.inputMode="numeric";
+    inp.className = "cellInput";
+    const left = LAYOUT.padL + startCol*LAYOUT.cellW + 2;
+    const top  = (gridTop + rowIdx*LAYOUT.rowH) + 2;
+    inp.style.left = left+"px"; inp.style.top = top+"px";
+    inp.style.width = (cellsWide*LAYOUT.cellW - 4)+"px";
+    inp.style.height= (LAYOUT.rowH - 4)+"px";
+    overlay.appendChild(inp);
+    setTimeout(()=>inp.focus(),0);
+    inp.addEventListener("keydown",(e)=>{
+      if(e.key==="Enter" || e.key==="NumpadEnter"){
+        e.preventDefault();
+        onEnter((inp.value||"").replace(/\D/g,""));
+      }
+    });
+    return inp;
+  }
+}
+
+/* ====== 確定（Enter） ====== */
+function commit(kind, raw){
+  const val = raw==="" ? NaN : Number(raw);
+  if(kind==="tateru"){
+    const q = Math.floor(current/divisor);     // 0～9
+    if(val===q){
+      if(mulHiTmr) clearTimeout(mulHiTmr);
+      showMulHi = false;
+
+      lastProd = divisor*q;                    // q=0でもOK
+      qDigits.push(String(q));
+      tateruPos = pos;
+      stage = "kakeru";
+      refreshUI();
+      setTimeout(()=>{ stage="hiku"; refreshUI(); }, 600);
+    }else{
+      flash(`ちがいます（${current} ÷ ${divisor} = ${Math.floor(current/divisor)}）`,"error");
+    }
+  }else if(kind==="hiku"){
+    const want = current - lastProd;           // q=0なら current のまま
+    if(val===want){
+      lastSub = want;
+      steps.push({posEnd:tateruPos, prod:lastProd, sub:lastSub, afterDown:null, posAfter:null});
+      stage = (pos+1<digits.length) ? "orosu" : "done";
+      refreshUI();
+    }else{
+      flash("ちがいます","error");
+    }
+  }else if(kind==="orosu"){
+    const nextDigit = (pos+1<digits.length)?digits[pos+1]:0;
+    const typed = Number(raw);
+    if(typed===nextDigit){
+      const afterDown = lastSub*10 + nextDigit;
+      ++pos; current = afterDown;
+      const last = steps[steps.length-1];
+      last.afterDown = afterDown;
+      last.posAfter = pos;
+      lastSub=0; lastProd=0; tateruPos=-1;
+
+      if(pos >= digits.length-1){
+        if(current === 0){
+          stage = "done";
+        }else{
+          stage = "tateru";              // 0を立てるサイクルへ
+          scheduleTateruHighlight();
+        }
+      }else{
+        stage = "tateru";
+        scheduleTateruHighlight();
+      }
+      refreshUI();
+    }else{
+      flash(`次に下ろすのは右の桁 ${nextDigit} です`,"error");
+    }
+  }
+}
+
+/* ====== UI 更新 ====== */
+function refreshUI(msg){
+  if(msg){ flash(msg); }
+  else{
+    const s = el("status");
+    s.textContent = "";
+    s.classList.remove("error");
+  }
+  renderStepBar();
+  drawBoard();
+}
+function flash(text, type="info"){
+  const s = el("status");
+  s.textContent = text;
+  if(type==="error"){ s.classList.add("error"); }
+  else{ s.classList.remove("error"); }
+}
+
+/* ====== 入力欄（□ ÷ □） ====== */
+function sanitizeDigits(e){ e.target.value = (e.target.value||"").replace(/\D+/g,""); }
+el("inA").addEventListener("input", sanitizeDigits);
+el("inB").addEventListener("input", sanitizeDigits);
+["inA","inB"].forEach(id=>{
+  el(id).addEventListener("keydown", e=>{
+    if(e.key==="Enter"){ e.preventDefault(); el("btnStart").click(); }
+  });
+});
+el("btnStart").addEventListener("click", ()=>{
+  const a = Number(el("inA").value);
+  const b = Number(el("inB").value);
+  if(!b){ flash("除数は1以上の整数を入力してください。","error"); return; }
+  if(!Number.isInteger(a) || a<0){ flash("被除数は0以上の整数を入力してください。","error"); return; }
+  setProblem(a,b);
+});
+el("btnRandom").addEventListener("click", startRandom);
+el("btnAnswer").addEventListener("click", ()=>{
+  if(!dividendStr || !divisor){ flash("先に式をセットしてください。","error"); return; }
+  const qFull = Math.floor(Number(dividendStr)/divisor);
+  const R = Number(dividendStr) - divisor*qFull;
+  flash(`答え：${dividendStr} ÷ ${divisor} = 商 ${qFull}${R?`、余り ${R}`:""}`);
+});
+
+/* 初期はランダム1問 */
+startRandom();
+</script>
+</body>
+</html>
